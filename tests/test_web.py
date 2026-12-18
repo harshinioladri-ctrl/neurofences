@@ -7,7 +7,8 @@ import unittest
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from neurofence.web import _NeuroFenceHandler, _NeuroFenceServer
+from neurofence.detector import ForensicScanResult, HeatmapPayload
+from neurofence.web import _NeuroFenceHandler, _NeuroFenceServer, _render_page
 
 
 class LocalWebInterfaceTests(unittest.TestCase):
@@ -28,8 +29,30 @@ class LocalWebInterfaceTests(unittest.TestCase):
     def test_authorized_loopback_page_renders_scan_form(self) -> None:
         with urlopen(f"{self.base_url}/?token=test-token") as response:
             page = response.read().decode("utf-8")
-        self.assertIn("NeuroFence Local Scanner", page)
+        self.assertIn("NeuroFence | Local Security Dashboard", page)
+        self.assertIn("Ready to analyze", page)
         self.assertIn('name="model_path"', page)
+        self.assertIn("Week-wise milestones", page)
+        self.assertIn("Week 1", page)
+        self.assertIn("Final Review", page)
+
+    def test_scan_output_renders_dashboard_metrics(self) -> None:
+        result = ForensicScanResult(
+            scan_timestamp="2026-12-18T00:00:00",
+            duration_seconds=1.2,
+            verdict="CLEAN",
+            safety_score=100.0,
+            metadata={"model_name": "sample", "sha256": "abc123"},
+            corpus_summary={"total_prompts": 7},
+            layer_summaries=[],
+            flagged_neurons=[],
+            heatmap=HeatmapPayload([], [], 1, 0, [], [], [], []),
+        )
+        page = _render_page("test-token", result=result)
+        self.assertIn("Safety score", page)
+        self.assertIn("Prompts tested", page)
+        self.assertIn("Flagged neurons", page)
+        self.assertIn("abc123", page)
 
     def test_page_rejects_missing_token(self) -> None:
         with self.assertRaises(HTTPError) as error:

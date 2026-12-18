@@ -85,7 +85,7 @@ python -m neurofence gui
 
 ### Launch Local Browser Interface
 
-Run `python -m neurofence.web` and open the loopback URL printed in the terminal. The interface accepts a path to a model already on this computer and listens only on `127.0.0.1`.
+Run `python -m neurofence.web` and open the loopback URL printed in the terminal. The dashboard shows scan metrics and week-wise project milestones from `INTERNSHIP_REPORT.md`; it listens only on `127.0.0.1`.
 
 ### Download the Windows Desktop App
 

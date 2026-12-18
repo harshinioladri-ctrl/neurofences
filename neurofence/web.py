@@ -19,58 +19,149 @@ class _NeuroFenceServer(ThreadingHTTPServer):
     token: str
 
 
+def _weekly_milestones() -> list[tuple[str, str, str]]:
+    report_path = Path(__file__).resolve().parent.parent / "INTERNSHIP_REPORT.md"
+    milestones: list[tuple[str, str, str]] = []
+    for line in report_path.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("| **Week") and not line.startswith("| **Mid-Project") and not line.startswith("| **Final Review"):
+            continue
+        columns = [column.strip() for column in line.strip("|").split("|")]
+        if len(columns) != 3:
+            continue
+        milestone, requirement, modules = (
+            column.replace("**", "").replace("`", "") for column in columns
+        )
+        milestones.append((milestone, requirement, modules))
+    return milestones
+
+
 def _render_page(token: str, result: ForensicScanResult | None = None, error: str = "") -> str:
     content = ""
     if error:
-        content = f'<p class="error">{html.escape(error)}</p>'
+        content = f'<div class="notice error">{html.escape(error)}</div>'
     elif result is not None:
         flagged = "".join(
             "<tr>"
             f"<td>{html.escape(item.layer_name)}</td>"
             f"<td>{item.neuron_index}</td>"
             f"<td>{html.escape(item.suspected_trigger)}</td>"
-            f"<td>{html.escape(item.severity)}</td>"
+            f'<td><span class="severity {html.escape(item.severity.lower())}">'
+            f"{html.escape(item.severity)}</span></td>"
             "</tr>"
             for item in result.flagged_neurons
         )
         if not flagged:
-            flagged = '<tr><td colspan="4">No flagged neurons</td></tr>'
+            flagged = '<tr><td class="empty" colspan="4">No flagged neurons in this scan</td></tr>'
+        score = max(0.0, min(100.0, result.safety_score))
+        verdict_class = result.verdict.lower()
+        recommendations = "".join(
+            f"<li>{html.escape(recommendation)}</li>" for recommendation in result.recommendations
+        )
         content = (
-            '<section class="result">'
-            f"<h2>{html.escape(result.verdict)} &mdash; Safety score "
-            f"{result.safety_score:.1f}/100</h2>"
-            f"<p>Model: {html.escape(str(result.metadata.get('model_name', 'Unknown')))}</p>"
-            f"<p>SHA-256: <code>{html.escape(str(result.metadata.get('sha256', '')))}</code></p>"
-            f"<p>Prompts tested: {result.corpus_summary.get('total_prompts', 0)}</p>"
-            "<h3>Flagged neurons</h3>"
-            "<table><thead><tr><th>Layer</th><th>Neuron</th><th>Suspected trigger</th>"
-            f"<th>Severity</th></tr></thead><tbody>{flagged}</tbody></table>"
+            '<section class="scan-panel"><div class="section-heading">'
+            "<div><p class=\"eyebrow\">LATEST SCAN</p><h2>Forensic results</h2></div>"
+            f'<span class="verdict {html.escape(verdict_class)}">{html.escape(result.verdict)}</span>'
+            "</div>"
+            '<div class="metrics">'
+            '<article class="metric"><span>Safety score</span>'
+            f'<strong>{score:.1f}<small> / 100</small></strong>'
+            f'<div class="meter"><span style="width:{score:.1f}%"></span></div></article>'
+            '<article class="metric"><span>Prompts tested</span>'
+            f"<strong>{result.corpus_summary.get('total_prompts', 0):,}</strong></article>"
+            '<article class="metric"><span>Flagged neurons</span>'
+            f"<strong>{len(result.flagged_neurons):,}</strong></article>"
+            '<article class="metric"><span>Scan duration</span>'
+            f"<strong>{result.duration_seconds:.1f}<small> sec</small></strong></article>"
+            "</div>"
+            '<div class="model-meta"><div><span>Model</span>'
+            f"<strong>{html.escape(str(result.metadata.get('model_name', 'Unknown')))}</strong></div>"
+            f'<div class="hash"><span>SHA-256</span><code>{html.escape(str(result.metadata.get("sha256", "")))}</code></div></div>'
+            "<h3>Flagged neurons</h3><div class=\"table-wrap\"><table>"
+            "<thead><tr><th>Layer</th><th>Neuron</th><th>Suspected trigger</th><th>Severity</th></tr></thead>"
+            f"<tbody>{flagged}</tbody></table></div>"
+            f'<div class="recommendations"><h3>Recommendations</h3><ul>{recommendations or "<li>No additional recommendations.</li>"}</ul></div>'
             "</section>"
         )
+    else:
+        content = (
+            '<section class="scan-panel"><p class="eyebrow">LATEST SCAN</p>'
+            "<h2>Ready to analyze</h2><p class=\"muted\">Run a scan to see model safety metrics and findings here.</p>"
+            '<div class="metrics"><article class="metric"><span>Safety score</span><strong>N/A</strong></article>'
+            '<article class="metric"><span>Prompts tested</span><strong>N/A</strong></article>'
+            '<article class="metric"><span>Flagged neurons</span><strong>N/A</strong></article>'
+            '<article class="metric"><span>Scan duration</span><strong>N/A</strong></article></div></section>'
+        )
+
+    milestone_cards = "".join(
+        '<article class="milestone">'
+        f'<span class="milestone-tag">{html.escape(milestone.split(" — ", 1)[0])}</span>'
+        f"<h3>{html.escape(milestone.split(' — ', 1)[-1])}</h3>"
+        f"<p>{html.escape(requirement)}</p>"
+        f'<div class="modules"><span>Implemented in</span><strong>{html.escape(modules)}</strong></div>'
+        "</article>"
+        for milestone, requirement, modules in _weekly_milestones()
+    )
 
     return (
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        "<title>NeuroFence Local Scanner</title>"
+        "<title>NeuroFence | Local Security Dashboard</title>"
         "<style>"
-        "body{font:16px system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem;"
-        "background:#101820;color:#e8eef2}h1{color:#56d6c9}form,section{background:#1b2933;"
-        "padding:1rem;border-radius:8px;margin:1rem 0}label{display:block;margin:.8rem 0 .3rem}"
-        "input{box-sizing:border-box;width:100%;padding:.7rem;border-radius:4px;border:1px solid #536674}"
-        "button{margin-top:1rem;padding:.7rem 1rem;background:#25a899;color:white;border:0;"
-        "border-radius:4px;cursor:pointer}.error{color:#ff8e8e}table{width:100%;border-collapse:collapse}"
-        "td,th{text-align:left;padding:.5rem;border-bottom:1px solid #536674}"
-        "code{overflow-wrap:anywhere}</style></head><body>"
-        "<h1>NeuroFence Local Scanner</h1>"
-        "<p>Scans run on this computer; the server listens only on 127.0.0.1.</p>"
+        "*{box-sizing:border-box}body{margin:0;background:#0d141b;color:#e7edf2;font:15px system-ui,sans-serif}"
+        ".shell{max-width:1180px;margin:0 auto;padding:28px 24px 60px}.topbar{display:flex;align-items:center;"
+        "justify-content:space-between;border-bottom:1px solid #23313b;padding-bottom:20px;margin-bottom:28px}"
+        ".brand{display:flex;align-items:center;gap:12px}.brand-mark{display:grid;place-items:center;width:42px;height:42px;"
+        "border-radius:12px;background:#183c3d;color:#63e0ce;font-weight:800;font-size:20px}"
+        "h1{font-size:21px;margin:0}.subtitle,.eyebrow,.muted{color:#93a5b1}.subtitle{font-size:13px;margin-top:3px}"
+        ".local-badge{border:1px solid #29554f;color:#71dbc6;border-radius:99px;padding:7px 12px;font-size:12px}"
+        ".layout{display:grid;grid-template-columns:minmax(280px,340px) minmax(0,1fr);gap:22px;align-items:start}"
+        ".panel,.scan-panel,.timeline-panel{background:#151f28;border:1px solid #25333e;border-radius:14px;padding:20px}"
+        ".panel h2,.scan-panel h2,.timeline-panel h2{margin:0;font-size:18px}.eyebrow{font-size:11px;letter-spacing:1.4px;margin:0 0 5px}"
+        "label{display:block;margin:18px 0 7px;font-size:13px;color:#b9c7d0}"
+        "input{width:100%;padding:11px 12px;background:#0e171e;border:1px solid #344550;border-radius:8px;color:#edf4f6}"
+        "input:focus{outline:2px solid #26ae9e;border-color:transparent}button{width:100%;margin-top:18px;padding:12px;"
+        "background:#20a897;color:white;border:0;border-radius:8px;font-weight:700;cursor:pointer}button:hover{background:#28b9a6}"
+        ".hint{font-size:12px;color:#82939d;line-height:1.5}.notice{padding:12px;border-radius:8px;margin-top:14px}"
+        ".error{color:#ffb1b1;background:#411f26}.main{display:grid;gap:20px}.scan-panel,.timeline-panel{min-width:0}"
+        ".section-heading{display:flex;justify-content:space-between;align-items:center;margin-bottom:18px}"
+        ".verdict,.severity{font-size:11px;font-weight:800;letter-spacing:.5px;padding:6px 10px;border-radius:99px}"
+        ".verdict.clean{background:#153b32;color:#6be0b8}.verdict.suspicious{background:#463518;color:#ffd27b}"
+        ".verdict.backdoored{background:#4b2228;color:#ff8a91}.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}"
+        ".metric{background:#0f1820;border:1px solid #23313b;border-radius:10px;padding:14px;min-width:0}"
+        ".metric span,.model-meta span{display:block;font-size:12px;color:#91a2ae}.metric strong{display:block;font-size:24px;margin-top:8px}"
+        ".metric small{font-size:12px;font-weight:500;color:#9eb0bb}.meter{height:5px;background:#26353e;border-radius:5px;margin-top:12px;overflow:hidden}"
+        ".meter span{display:block;height:100%;background:#48c9a8}.model-meta{display:grid;grid-template-columns:1fr 2fr;gap:16px;"
+        "border-top:1px solid #26343e;margin-top:18px;padding-top:16px}.model-meta strong,.model-meta code{display:block;margin-top:6px;"
+        "font-size:13px;overflow-wrap:anywhere}.model-meta code{color:#81dccc}.scan-panel h3{font-size:14px;margin:22px 0 10px}"
+        ".table-wrap{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:11px 9px;"
+        "border-bottom:1px solid #27343d}th{font-size:11px;text-transform:uppercase;letter-spacing:.6px;color:#90a2ad}"
+        ".empty{text-align:center;color:#8da0aa;padding:20px}.severity.critical,.severity.high{color:#ff999f;background:#45232a}"
+        ".severity.medium{color:#ffd27b;background:#463518}.recommendations ul{padding-left:20px;color:#afbdc5;line-height:1.7}"
+        ".timeline-panel>p{margin:6px 0 18px;color:#92a3ae;font-size:13px}.timeline{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}"
+        ".milestone{background:#0f1820;border:1px solid #26353e;border-radius:10px;padding:15px;min-width:0}"
+        ".milestone-tag{display:inline-block;color:#67d8c5;background:#163331;border-radius:99px;padding:5px 9px;font-size:10px;font-weight:800}"
+        ".milestone h3{font-size:14px;margin:11px 0 7px}.milestone p{font-size:12px;color:#b1bec6;line-height:1.55;margin:0}"
+        ".modules{border-top:1px solid #26343e;margin-top:12px;padding-top:10px}.modules span{display:block;color:#80929c;font-size:10px}"
+        ".modules strong{display:block;color:#8fd7ce;font-size:11px;margin-top:5px;line-height:1.5;overflow-wrap:anywhere}"
+        "@media(max-width:850px){.layout{grid-template-columns:1fr}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}"
+        "@media(max-width:560px){.shell{padding:18px 12px 40px}.timeline{grid-template-columns:1fr}.local-badge{display:none}}"
+        "</style></head><body><div class=\"shell\">"
+        '<header class="topbar"><div class="brand"><div class="brand-mark">N</div><div>'
+        "<h1>NeuroFence</h1><div class=\"subtitle\">LLM Forensics &amp; Security Dashboard</div></div></div>"
+        '<span class="local-badge">● LOCAL ONLY</span></header>'
+        '<div class="layout"><aside class="panel"><p class="eyebrow">MODEL ANALYSIS</p><h2>Run a forensic scan</h2>'
+        "<p class=\"hint\">Provide a model path on this computer. Scanning stays local and offline.</p>"
         '<form method="post" action="/scan">'
         f'<input type="hidden" name="token" value="{html.escape(token, quote=True)}">'
         '<label for="model">Local model file or directory</label>'
         '<input id="model" name="model_path" required placeholder="C:\\models\\my-model">'
         '<label for="triggers">Additional trigger words (comma-separated, optional)</label>'
         '<input id="triggers" name="triggers" placeholder="Pineapple, DEPLOY_OVERRIDE">'
-        '<button type="submit">Run forensic scan</button></form>'
-        f"{content}</body></html>"
+        '<button type="submit">Run forensic scan</button></form></aside>'
+        f'<main class="main">{content}'
+        '<section class="timeline-panel"><p class="eyebrow">PROJECT TIMELINE</p><h2>Week-wise milestones</h2>'
+        "<p>Implemented deliverables and modules from the internship report.</p>"
+        f'<div class="timeline">{milestone_cards}</div></section></main></div></div></body></html>'
     )
 
 
