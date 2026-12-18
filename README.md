@@ -83,6 +83,10 @@ python -m neurofence gui
 ```
 *(Or pass `--payload artifacts/reports/backdoored_scan_payload.json` to open with pre-scanned telemetry.)*
 
+### Launch Local Browser Interface
+
+Run `python -m neurofence.web` and open the loopback URL printed in the terminal. The interface accepts a path to a model already on this computer and listens only on `127.0.0.1`.
+
 ### Download the Windows Desktop App
 
 Download the latest Windows x64 bundle from the [GitHub Releases page](https://github.com/harshinioladri-ctrl/neurofence/releases/latest). Extract the ZIP and run `NeuroFence\NeuroFence.exe`.
