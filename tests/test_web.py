@@ -35,6 +35,16 @@ class LocalWebInterfaceTests(unittest.TestCase):
         self.assertIn("Week-wise milestones", page)
         self.assertIn("Week 1", page)
         self.assertIn("Final Review", page)
+        self.assertIn("New scan", page)
+
+    def test_form_preserves_model_path_and_triggers(self) -> None:
+        page = _render_page(
+            "test-token",
+            model_path=r"C:\models\sample",
+            triggers="Pineapple, DEPLOY_OVERRIDE",
+        )
+        self.assertIn('value="C:\\models\\sample"', page)
+        self.assertIn('value="Pineapple, DEPLOY_OVERRIDE"', page)
 
     def test_scan_output_renders_dashboard_metrics(self) -> None:
         result = ForensicScanResult(

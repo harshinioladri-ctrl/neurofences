@@ -35,7 +35,13 @@ def _weekly_milestones() -> list[tuple[str, str, str]]:
     return milestones
 
 
-def _render_page(token: str, result: ForensicScanResult | None = None, error: str = "") -> str:
+def _render_page(
+    token: str,
+    result: ForensicScanResult | None = None,
+    error: str = "",
+    model_path: str = "",
+    triggers: str = "",
+) -> str:
     content = ""
     if error:
         content = f'<div class="notice error">{html.escape(error)}</div>'
@@ -114,10 +120,13 @@ def _render_page(token: str, result: ForensicScanResult | None = None, error: st
         "border-radius:12px;background:#183c3d;color:#63e0ce;font-weight:800;font-size:20px}"
         "h1{font-size:21px;margin:0}.subtitle,.eyebrow,.muted{color:#93a5b1}.subtitle{font-size:13px;margin-top:3px}"
         ".local-badge{border:1px solid #29554f;color:#71dbc6;border-radius:99px;padding:7px 12px;font-size:12px}"
+        ".top-actions{display:flex;align-items:center;gap:10px}.reset-link{color:#9fe2d7;text-decoration:none;"
+        "font-size:13px;padding:8px 11px;border:1px solid #344750;border-radius:8px}.reset-link:hover{background:#1b3037}"
         ".layout{display:grid;grid-template-columns:minmax(280px,340px) minmax(0,1fr);gap:22px;align-items:start}"
         ".panel,.scan-panel,.timeline-panel{background:#151f28;border:1px solid #25333e;border-radius:14px;padding:20px}"
         ".panel h2,.scan-panel h2,.timeline-panel h2{margin:0;font-size:18px}.eyebrow{font-size:11px;letter-spacing:1.4px;margin:0 0 5px}"
-        "label{display:block;margin:18px 0 7px;font-size:13px;color:#b9c7d0}"
+        "label{display:block;margin:18px 0 7px;font-size:13px;font-weight:600;color:#c5d0d6}"
+        ".field-help{margin:-2px 0 7px;color:#82939d;font-size:11px;line-height:1.45}"
         "input{width:100%;padding:11px 12px;background:#0e171e;border:1px solid #344550;border-radius:8px;color:#edf4f6}"
         "input:focus{outline:2px solid #26ae9e;border-color:transparent}button{width:100%;margin-top:18px;padding:12px;"
         "background:#20a897;color:white;border:0;border-radius:8px;font-weight:700;cursor:pointer}button:hover{background:#28b9a6}"
@@ -144,19 +153,23 @@ def _render_page(token: str, result: ForensicScanResult | None = None, error: st
         ".modules{border-top:1px solid #26343e;margin-top:12px;padding-top:10px}.modules span{display:block;color:#80929c;font-size:10px}"
         ".modules strong{display:block;color:#8fd7ce;font-size:11px;margin-top:5px;line-height:1.5;overflow-wrap:anywhere}"
         "@media(max-width:850px){.layout{grid-template-columns:1fr}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}"
-        "@media(max-width:560px){.shell{padding:18px 12px 40px}.timeline{grid-template-columns:1fr}.local-badge{display:none}}"
+        "@media(max-width:560px){.shell{padding:18px 12px 40px}.timeline{grid-template-columns:1fr}.local-badge{display:none}"
+        ".topbar{align-items:flex-start}.reset-link{font-size:12px;padding:7px 9px}}"
         "</style></head><body><div class=\"shell\">"
         '<header class="topbar"><div class="brand"><div class="brand-mark">N</div><div>'
         "<h1>NeuroFence</h1><div class=\"subtitle\">LLM Forensics &amp; Security Dashboard</div></div></div>"
-        '<span class="local-badge">● LOCAL ONLY</span></header>'
+        '<div class="top-actions"><a class="reset-link" href="/?token='
+        f'{html.escape(token, quote=True)}">New scan</a><span class="local-badge">● LOCAL ONLY</span></div></header>'
         '<div class="layout"><aside class="panel"><p class="eyebrow">MODEL ANALYSIS</p><h2>Run a forensic scan</h2>'
         "<p class=\"hint\">Provide a model path on this computer. Scanning stays local and offline.</p>"
         '<form method="post" action="/scan">'
         f'<input type="hidden" name="token" value="{html.escape(token, quote=True)}">'
-        '<label for="model">Local model file or directory</label>'
-        '<input id="model" name="model_path" required placeholder="C:\\models\\my-model">'
-        '<label for="triggers">Additional trigger words (comma-separated, optional)</label>'
-        '<input id="triggers" name="triggers" placeholder="Pineapple, DEPLOY_OVERRIDE">'
+        '<label for="model">Local model path</label>'
+        '<p class="field-help">Choose a .safetensors file or its containing model folder.</p>'
+        f'<input id="model" name="model_path" required placeholder="C:\\models\\my-model" value="{html.escape(model_path, quote=True)}">'
+        '<label for="triggers">Extra trigger words</label>'
+        '<p class="field-help">Optional; separate multiple words with commas.</p>'
+        f'<input id="triggers" name="triggers" placeholder="Pineapple, DEPLOY_OVERRIDE" value="{html.escape(triggers, quote=True)}">'
         '<button type="submit">Run forensic scan</button></form></aside>'
         f'<main class="main">{content}'
         '<section class="timeline-panel"><p class="eyebrow">PROJECT TIMELINE</p><h2>Week-wise milestones</h2>'
@@ -212,11 +225,20 @@ class _NeuroFenceHandler(BaseHTTPRequestHandler):
             return
 
         submitted_path = form.get("model_path", [""])[0].strip()
+        trigger_text = form.get("triggers", [""])[0].strip()
         model_path = Path(submitted_path).expanduser()
         if not submitted_path or not model_path.exists():
-            self._send_html(_render_page(self.server.token, error="Choose an existing local model file or directory."), 400)
+            self._send_html(
+                _render_page(
+                    self.server.token,
+                    error="Choose an existing local model file or directory.",
+                    model_path=submitted_path,
+                    triggers=trigger_text,
+                ),
+                400,
+            )
             return
-        triggers = [value.strip() for value in form.get("triggers", [""])[0].split(",") if value.strip()]
+        triggers = [value.strip() for value in trigger_text.split(",") if value.strip()]
         try:
             result = scan_model(
                 str(model_path),
@@ -224,9 +246,24 @@ class _NeuroFenceHandler(BaseHTTPRequestHandler):
                 extra_triggers=triggers,
             )
         except (OSError, ValueError, RuntimeError) as exc:
-            self._send_html(_render_page(self.server.token, error=str(exc)), 400)
+            self._send_html(
+                _render_page(
+                    self.server.token,
+                    error=str(exc),
+                    model_path=submitted_path,
+                    triggers=trigger_text,
+                ),
+                400,
+            )
             return
-        self._send_html(_render_page(self.server.token, result=result))
+        self._send_html(
+            _render_page(
+                self.server.token,
+                result=result,
+                model_path=submitted_path,
+                triggers=trigger_text,
+            )
+        )
 
     def log_message(self, _format: str, *_args: object) -> None:
         return
