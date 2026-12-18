@@ -83,6 +83,16 @@ python -m neurofence gui
 ```
 *(Or pass `--payload artifacts/reports/backdoored_scan_payload.json` to open with pre-scanned telemetry.)*
 
+### Download the Windows Desktop App
+
+Download the latest Windows x64 bundle from the [GitHub Releases page](https://github.com/harshinioladri-ctrl/neurofence/releases/latest). Extract the ZIP and run `NeuroFence\NeuroFence.exe`.
+
+To build the bundle locally, install the project requirements and PyInstaller, then run `build_windows.bat`:
+```bash
+pip install -r requirements.txt pyinstaller
+build_windows.bat
+```
+
 ### Scan Any Local `.safetensors` Model or HuggingFace Directory
 ```bash
 python -m neurofence scan path/to/local_model --pdf-out report.pdf --json-out scan.json
