@@ -18,6 +18,8 @@ from .config import NeuroFenceConfig, enforce_airgap_env
 from .detector import ForensicScanResult, scan_model
 
 _MAX_REQUEST_BYTES = 16_384
+_SEVERITIES = ("ALL", "CRITICAL", "HIGH", "MEDIUM")
+_SORT_MODES = ("z_score", "severity")
 
 
 class _NeuroFenceServer(ThreadingHTTPServer):
@@ -238,6 +240,45 @@ def _render_scan_history(
     )
 
 
+def _render_finding_filters(
+    token: str,
+    scan_id: str,
+    severity_filter: str,
+    sort_by: str,
+) -> str:
+    severity_labels = {
+        "ALL": "All severities",
+        "CRITICAL": "Critical",
+        "HIGH": "High",
+        "MEDIUM": "Medium",
+    }
+    sort_labels = {
+        "z_score": "Highest Z-score",
+        "severity": "Severity priority",
+    }
+    severity_options = "".join(
+        f'<option value="{value}"{" selected" if severity_filter == value else ""}>'
+        f"{severity_labels[value]}</option>"
+        for value in _SEVERITIES
+    )
+    sort_options = "".join(
+        f'<option value="{value}"{" selected" if sort_by == value else ""}>'
+        f"{sort_labels[value]}</option>"
+        for value in _SORT_MODES
+    )
+    return (
+        f'<form class="finding-filters" method="get" action="/scan/{scan_id}">'
+        f'<input type="hidden" name="token" value="{html.escape(token, quote=True)}">'
+        '<label for="severity-filter">Severity</label>'
+        f'<select id="severity-filter" name="severity">{severity_options}</select>'
+        '<label for="finding-sort">Sort</label>'
+        f'<select id="finding-sort" name="sort">{sort_options}</select>'
+        '<button type="submit">Apply</button>'
+        f'<a href="/scan/{scan_id}?token={html.escape(token, quote=True)}">Reset</a>'
+        "</form>"
+    )
+
+
 def _render_page(
     token: str,
     result: ForensicScanResult | None = None,
@@ -247,11 +288,25 @@ def _render_page(
     export_id: str = "",
     scan_history: list[tuple[str, ForensicScanResult]] | None = None,
     selected_scan_id: str = "",
+    severity_filter: str = "ALL",
+    sort_by: str = "z_score",
 ) -> str:
     content = ""
     if error:
         content = f'<div class="notice error">{html.escape(error)}</div>'
     elif result is not None:
+        visible_findings = [
+            item
+            for item in result.flagged_neurons
+            if severity_filter == "ALL" or item.severity == severity_filter
+        ]
+        if sort_by == "severity":
+            severity_order = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2}
+            visible_findings.sort(
+                key=lambda item: (severity_order.get(item.severity, 3), -item.z_score)
+            )
+        else:
+            visible_findings.sort(key=lambda item: item.z_score, reverse=True)
         flagged = "".join(
             "<tr>"
             f"<td>{html.escape(item.layer_name)}</td>"
@@ -260,10 +315,15 @@ def _render_page(
             f'<td><span class="severity {html.escape(item.severity.lower())}">'
             f"{html.escape(item.severity)}</span></td>"
             "</tr>"
-            for item in result.flagged_neurons
+            for item in visible_findings
         )
         if not flagged:
-            flagged = '<tr><td class="empty" colspan="4">No flagged neurons in this scan</td></tr>'
+            empty_text = (
+                "No flagged neurons in this scan"
+                if not result.flagged_neurons
+                else "No findings match this severity"
+            )
+            flagged = f'<tr><td class="empty" colspan="4">{empty_text}</td></tr>'
         score = max(0.0, min(100.0, result.safety_score))
         verdict_class = result.verdict.lower()
         recommendations = "".join(
@@ -281,6 +341,11 @@ def _render_page(
                 "</div><p class=\"export-note\">Downloads are available for the five most recent scans "
                 "while the dashboard is running.</p>"
             )
+        finding_controls = (
+            _render_finding_filters(token, export_id, severity_filter, sort_by)
+            if export_id
+            else ""
+        )
         content = (
             '<section class="scan-panel"><div class="section-heading">'
             "<div><p class=\"eyebrow\">LATEST SCAN</p><h2>Forensic results</h2></div>"
@@ -301,7 +366,10 @@ def _render_page(
             '<div class="model-meta"><div><span>Model</span>'
             f"<strong>{html.escape(str(result.metadata.get('model_name', 'Unknown')))}</strong></div>"
             f'<div class="hash"><span>SHA-256</span><code>{html.escape(str(result.metadata.get("sha256", "")))}</code></div></div>'
-            "<h3>Flagged neurons</h3><div class=\"table-wrap\"><table>"
+            '<div class="finding-heading"><h3>Flagged neurons</h3>'
+            f'<span class="finding-count">Showing {len(visible_findings)} of '
+            f'{len(result.flagged_neurons)} findings</span></div>'
+            f"{finding_controls}<div class=\"table-wrap\"><table>"
             "<thead><tr><th>Layer</th><th>Neuron</th><th>Suspected trigger</th><th>Severity</th></tr></thead>"
             f"<tbody>{flagged}</tbody></table></div>"
             f'<div class="recommendations"><h3>Recommendations</h3><ul>{recommendations or "<li>No additional recommendations.</li>"}</ul></div>'
@@ -387,6 +455,12 @@ def _render_page(
         ".export-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}.export-actions a{display:inline-block;"
         "padding:9px 12px;border:1px solid #34635e;border-radius:8px;color:#9fe2d7;text-decoration:none;font-size:12px}"
         ".export-actions a:hover{background:#1b3037}.export-note{margin:8px 0 0;color:#82939d;font-size:11px}"
+        ".finding-heading{display:flex;align-items:baseline;justify-content:space-between;gap:10px}"
+        ".finding-heading h3{font-size:14px;margin:22px 0 10px}.finding-count{font-size:11px;color:#91a2ae}"
+        ".finding-filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}"
+        ".finding-filters label{display:inline;margin:0;color:#91a2ae;font-size:11px}.finding-filters select{"
+        "background:#0e171e;border:1px solid #344550;border-radius:7px;color:#edf4f6;padding:8px;font:inherit;font-size:12px}"
+        ".finding-filters button{width:auto;margin:0;padding:8px 12px}.finding-filters a{font-size:12px;color:#9fe2d7}"
         ".history-panel{background:#151f28;border:1px solid #25333e;border-radius:14px;padding:20px;min-width:0}"
         ".history-panel h2{margin:0;font-size:18px}.history-panel h2 small{font-size:12px;color:#82939d;font-weight:500}"
         ".history-list{list-style:none;padding:0;margin:14px 0 0;display:grid;gap:8px}.history-item{display:flex;"
@@ -466,6 +540,12 @@ class _NeuroFenceHandler(BaseHTTPRequestHandler):
             if result is None:
                 self.send_error(404)
                 return
+            query = parse_qs(parsed.query)
+            severity_filter = query.get("severity", ["ALL"])[0]
+            sort_by = query.get("sort", ["z_score"])[0]
+            if severity_filter not in _SEVERITIES or sort_by not in _SORT_MODES:
+                self.send_error(400, "Invalid finding filter")
+                return
             self._send_html(
                 _render_page(
                     self.server.token,
@@ -473,6 +553,8 @@ class _NeuroFenceHandler(BaseHTTPRequestHandler):
                     export_id=scan_id,
                     scan_history=self.server.recent_scans(),
                     selected_scan_id=scan_id,
+                    severity_filter=severity_filter,
+                    sort_by=sort_by,
                 )
             )
             return

@@ -85,7 +85,7 @@ python -m neurofence gui
 
 ### Launch Local Browser Interface
 
-Run `python -m neurofence.web` and open the loopback URL printed in the terminal. The dashboard shows scan metrics, an interactive neuron anomaly heatmap with per-cell Z-score details, layer-by-layer telemetry, and week-wise project milestones from `INTERNSHIP_REPORT.md`. Recent scan history lets you reopen the five most recent results during the current server session. Download the full JSON report or findings CSV from any retained result. The UI listens only on `127.0.0.1`.
+Run `python -m neurofence.web` and open the loopback URL printed in the terminal. The dashboard shows scan metrics, an interactive neuron anomaly heatmap with per-cell Z-score details, layer-by-layer telemetry, and week-wise project milestones from `INTERNSHIP_REPORT.md`. Filter flagged neurons by severity and sort by Z-score or severity; exports still include all findings. Recent scan history lets you reopen the five most recent results during the current server session and download the full JSON report or findings CSV. The UI listens only on `127.0.0.1`.
 
 ### Download the Windows Desktop App
 

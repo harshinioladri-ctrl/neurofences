@@ -173,6 +173,72 @@ class LocalWebInterfaceTests(unittest.TestCase):
         self.assertIn("latest-model", reopened)
         self.assertIn("history-item current", reopened)
 
+    def test_findings_can_be_filtered_and_sorted_without_narrowing_exports(self) -> None:
+        def make_finding(layer_name: str, severity: str, z_score: float) -> FlaggedNeuron:
+            return FlaggedNeuron(
+                layer_name=layer_name,
+                neuron_index=1,
+                z_score=z_score,
+                dormancy_rate=0.9,
+                baseline_mean=0.01,
+                baseline_std=0.02,
+                baseline_max=0.03,
+                probe_max=1.0,
+                spike_ratio=10.0,
+                selectivity=0.8,
+                spike_count=1,
+                suspected_trigger="trigger",
+                peak_prompt_text="sample prompt",
+                severity=severity,
+            )
+
+        result = ForensicScanResult(
+            scan_timestamp="2026-12-18T00:00:00 UTC",
+            duration_seconds=1.0,
+            verdict="SUSPICIOUS",
+            safety_score=70.0,
+            metadata={"model_name": "filter-model"},
+            corpus_summary={"total_prompts": 3},
+            layer_summaries=[],
+            flagged_neurons=[
+                make_finding("medium-neuron", "MEDIUM", 4.0),
+                make_finding("high-neuron", "HIGH", 8.0),
+                make_finding("critical-neuron", "CRITICAL", 12.0),
+            ],
+            heatmap=HeatmapPayload([], [], 1, 0, [], [], [], []),
+        )
+        scan_id = self.server.remember_scan(result)
+
+        with urlopen(
+            f"{self.base_url}/scan/{scan_id}?token=test-token&severity=HIGH&sort=severity"
+        ) as response:
+            filtered = response.read().decode("utf-8")
+        self.assertIn("Showing 1 of 3 findings", filtered)
+        self.assertIn("<td>high-neuron</td>", filtered)
+        self.assertNotIn("<td>critical-neuron</td>", filtered)
+        self.assertNotIn("<td>medium-neuron</td>", filtered)
+
+        with urlopen(
+            f"{self.base_url}/scan/{scan_id}?token=test-token&sort=severity"
+        ) as response:
+            sorted_page = response.read().decode("utf-8")
+        self.assertLess(
+            sorted_page.index("<td>critical-neuron</td>"),
+            sorted_page.index("<td>high-neuron</td>"),
+        )
+        self.assertLess(
+            sorted_page.index("<td>high-neuron</td>"),
+            sorted_page.index("<td>medium-neuron</td>"),
+        )
+
+        with urlopen(f"{self.base_url}/export/{scan_id}.csv?token=test-token") as response:
+            exported = list(csv.DictReader(io.StringIO(response.read().decode("utf-8"))))
+        self.assertEqual(len(exported), 3)
+
+        with self.assertRaises(HTTPError) as error:
+            urlopen(f"{self.base_url}/scan/{scan_id}?token=test-token&severity=SEVERE")
+        self.assertEqual(error.exception.code, 400)
+
     def test_page_rejects_missing_token(self) -> None:
         with self.assertRaises(HTTPError) as error:
             urlopen(self.base_url)
