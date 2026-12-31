@@ -7,7 +7,7 @@ import unittest
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from neurofence.detector import ForensicScanResult, HeatmapPayload
+from neurofence.detector import ForensicScanResult, HeatmapPayload, LayerSummary
 from neurofence.web import _NeuroFenceHandler, _NeuroFenceServer, _render_page
 
 
@@ -54,15 +54,40 @@ class LocalWebInterfaceTests(unittest.TestCase):
             safety_score=100.0,
             metadata={"model_name": "sample", "sha256": "abc123"},
             corpus_summary={"total_prompts": 7},
-            layer_summaries=[],
+            layer_summaries=[
+                LayerSummary(
+                    layer_name="blocks.0.mlp",
+                    num_neurons=4,
+                    mean_dormancy_rate=0.5,
+                    max_z_score=13.0,
+                    mean_z_score=6.5,
+                    flagged_count=1,
+                    top_neuron_index=3,
+                )
+            ],
             flagged_neurons=[],
-            heatmap=HeatmapPayload([], [], 1, 0, [], [], [], []),
+            heatmap=HeatmapPayload(
+                ["blocks.0.mlp"],
+                [4],
+                1,
+                4,
+                [[0.1, 4.0, 8.0, 13.0]],
+                [[0.1, 0.2, 0.3, 0.4]],
+                [[0.0, 0.0, 0.0, 0.0]],
+                [[0.0, 0.0, 0.0, 0.0]],
+            ),
         )
         page = _render_page("test-token", result=result)
         self.assertIn("Safety score", page)
         self.assertIn("Prompts tested", page)
         self.assertIn("Flagged neurons", page)
         self.assertIn("abc123", page)
+        self.assertIn("Neuron anomaly heatmap", page)
+        self.assertIn('class="heat-cell heat-critical"', page)
+        self.assertIn("neurons 4-4", page)
+        self.assertIn("Layer telemetry", page)
+        self.assertIn("Mean dormancy", page)
+        self.assertIn("50.0%", page)
 
     def test_page_rejects_missing_token(self) -> None:
         with self.assertRaises(HTTPError) as error:

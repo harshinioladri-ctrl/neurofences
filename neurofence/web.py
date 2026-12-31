@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import html
+import math
 import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -33,6 +34,91 @@ def _weekly_milestones() -> list[tuple[str, str, str]]:
         )
         milestones.append((milestone, requirement, modules))
     return milestones
+
+
+def _render_analysis_details(result: ForensicScanResult | None) -> str:
+    if result is None:
+        return ""
+
+    heatmap = result.heatmap
+    if heatmap.z_score_matrix and heatmap.cols > 0:
+        heatmap_rows = []
+        for row_index, layer_name in enumerate(heatmap.layer_names):
+            if row_index >= len(heatmap.z_score_matrix):
+                break
+            scores = heatmap.z_score_matrix[row_index]
+            neuron_count = (
+                heatmap.original_neurons_per_layer[row_index]
+                if row_index < len(heatmap.original_neurons_per_layer)
+                else len(scores)
+            )
+            neurons_per_bin = max(1, math.ceil(neuron_count / len(scores))) if scores else 1
+            cells = []
+            for column_index, score in enumerate(scores):
+                first_neuron = column_index * neurons_per_bin + 1
+                last_neuron = min((column_index + 1) * neurons_per_bin, neuron_count)
+                neuron_range = (
+                    f"neurons {first_neuron}-{last_neuron}"
+                    if first_neuron <= neuron_count
+                    else f"padding bin {column_index + 1}"
+                )
+                label = f"{layer_name}, {neuron_range}, Z-score {score:.2f}"
+                heat_class = (
+                    "critical" if score >= 12 else
+                    "high" if score >= 8 else
+                    "elevated" if score >= 5 else
+                    "normal"
+                )
+                cells.append(
+                    f'<span class="heat-cell heat-{heat_class}" title="{html.escape(label, quote=True)}" '
+                    f'aria-label="{html.escape(label, quote=True)}" role="img" tabindex="0"></span>'
+                )
+            heatmap_rows.append(
+                '<div class="heatmap-row"><span class="heatmap-label">'
+                f"{html.escape(layer_name)}</span>"
+                f'<div class="heatmap-grid" style="grid-template-columns:repeat({len(cells)}, minmax(4px, 1fr))">'
+                f'{"".join(cells)}</div></div>'
+            )
+        heatmap_content = (
+            '<div class="heatmap-scroll">'
+            f'{"".join(heatmap_rows)}</div>'
+            '<div class="heatmap-legend"><span><i class="heat-normal"></i>Normal</span>'
+            '<span><i class="heat-elevated"></i>Elevated</span>'
+            '<span><i class="heat-high"></i>High</span>'
+            '<span><i class="heat-critical"></i>Critical</span></div>'
+            '<p class="detail-note">Hover or focus a cell to inspect its neuron range and Z-score.</p>'
+        )
+    else:
+        heatmap_content = '<p class="muted">No dynamic activation data is available for this scan.</p>'
+
+    if result.layer_summaries:
+        layer_rows = "".join(
+            "<tr>"
+            f"<td>{html.escape(layer.layer_name)}</td>"
+            f"<td>{layer.num_neurons:,}</td>"
+            f"<td>{layer.mean_dormancy_rate:.1%}</td>"
+            f"<td>{layer.mean_z_score:.2f}</td>"
+            f"<td>{layer.max_z_score:.2f}</td>"
+            f"<td>{layer.flagged_count:,}</td>"
+            f"<td>#{layer.top_neuron_index}</td>"
+            "</tr>"
+            for layer in result.layer_summaries
+        )
+        layer_content = (
+            '<div class="table-wrap"><table><thead><tr><th>Layer</th><th>Neurons</th>'
+            '<th>Mean dormancy</th><th>Mean Z-score</th><th>Max Z-score</th>'
+            '<th>Flagged</th><th>Top neuron</th></tr></thead>'
+            f"<tbody>{layer_rows}</tbody></table></div>"
+        )
+    else:
+        layer_content = '<p class="muted">No layer telemetry is available for this scan.</p>'
+
+    return (
+        '<section class="analysis-panel"><p class="eyebrow">ACTIVATION ANALYSIS</p>'
+        f"<h2>Neuron anomaly heatmap</h2>{heatmap_content}</section>"
+        '<section class="analysis-panel"><p class="eyebrow">LAYER BREAKDOWN</p>'
+        f"<h2>Layer telemetry</h2>{layer_content}</section>"
+    )
 
 
 def _render_page(
@@ -123,8 +209,8 @@ def _render_page(
         ".top-actions{display:flex;align-items:center;gap:10px}.reset-link{color:#9fe2d7;text-decoration:none;"
         "font-size:13px;padding:8px 11px;border:1px solid #344750;border-radius:8px}.reset-link:hover{background:#1b3037}"
         ".layout{display:grid;grid-template-columns:minmax(280px,340px) minmax(0,1fr);gap:22px;align-items:start}"
-        ".panel,.scan-panel,.timeline-panel{background:#151f28;border:1px solid #25333e;border-radius:14px;padding:20px}"
-        ".panel h2,.scan-panel h2,.timeline-panel h2{margin:0;font-size:18px}.eyebrow{font-size:11px;letter-spacing:1.4px;margin:0 0 5px}"
+        ".panel,.scan-panel,.timeline-panel,.analysis-panel{background:#151f28;border:1px solid #25333e;border-radius:14px;padding:20px}"
+        ".panel h2,.scan-panel h2,.timeline-panel h2,.analysis-panel h2{margin:0;font-size:18px}.eyebrow{font-size:11px;letter-spacing:1.4px;margin:0 0 5px}"
         "label{display:block;margin:18px 0 7px;font-size:13px;font-weight:600;color:#c5d0d6}"
         ".field-help{margin:-2px 0 7px;color:#82939d;font-size:11px;line-height:1.45}"
         "input{width:100%;padding:11px 12px;background:#0e171e;border:1px solid #344550;border-radius:8px;color:#edf4f6}"
@@ -152,6 +238,14 @@ def _render_page(
         ".milestone h3{font-size:14px;margin:11px 0 7px}.milestone p{font-size:12px;color:#b1bec6;line-height:1.55;margin:0}"
         ".modules{border-top:1px solid #26343e;margin-top:12px;padding-top:10px}.modules span{display:block;color:#80929c;font-size:10px}"
         ".modules strong{display:block;color:#8fd7ce;font-size:11px;margin-top:5px;line-height:1.5;overflow-wrap:anywhere}"
+        ".analysis-panel h2{margin-bottom:16px}.heatmap-scroll{overflow-x:auto}.heatmap-row{display:grid;grid-template-columns:minmax(110px,180px) minmax(250px,1fr);"
+        "gap:10px;align-items:center;min-width:390px;margin:7px 0}.heatmap-label{font-size:11px;color:#bdc9cf;overflow-wrap:anywhere}"
+        ".heatmap-grid{display:grid;gap:2px;min-height:13px}.heat-cell{height:13px;border-radius:2px;outline:none}"
+        ".heat-cell:focus{outline:2px solid #fff;outline-offset:1px}.heat-normal,.heat-normal.heat-cell{background:#24485a}"
+        ".heat-elevated,.heat-elevated.heat-cell{background:#b78936}.heat-high,.heat-high.heat-cell{background:#d66d3c}"
+        ".heat-critical,.heat-critical.heat-cell{background:#d94855}.heatmap-legend{display:flex;flex-wrap:wrap;gap:14px;margin-top:14px}"
+        ".heatmap-legend span{display:flex;align-items:center;gap:6px;color:#9eafb8;font-size:11px}.heatmap-legend i{width:10px;height:10px;border-radius:2px}"
+        ".detail-note{font-size:11px;color:#82939d;margin:12px 0 0}.analysis-panel .muted{font-size:13px}"
         "@media(max-width:850px){.layout{grid-template-columns:1fr}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}"
         "@media(max-width:560px){.shell{padding:18px 12px 40px}.timeline{grid-template-columns:1fr}.local-badge{display:none}"
         ".topbar{align-items:flex-start}.reset-link{font-size:12px;padding:7px 9px}}"
@@ -171,7 +265,7 @@ def _render_page(
         '<p class="field-help">Optional; separate multiple words with commas.</p>'
         f'<input id="triggers" name="triggers" placeholder="Pineapple, DEPLOY_OVERRIDE" value="{html.escape(triggers, quote=True)}">'
         '<button type="submit">Run forensic scan</button></form></aside>'
-        f'<main class="main">{content}'
+        f'<main class="main">{content}{_render_analysis_details(result)}'
         '<section class="timeline-panel"><p class="eyebrow">PROJECT TIMELINE</p><h2>Week-wise milestones</h2>'
         "<p>Implemented deliverables and modules from the internship report.</p>"
         f'<div class="timeline">{milestone_cards}</div></section></main></div></div></body></html>'
