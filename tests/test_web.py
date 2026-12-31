@@ -141,6 +141,38 @@ class LocalWebInterfaceTests(unittest.TestCase):
         self.assertEqual(rows[0]["suspected_trigger"], "'=HYPERLINK(\"https://example.com\")")
         self.assertEqual(rows[0]["peak_prompt_text"], "'@SUM(A1:A2)")
 
+    def test_recent_scan_history_reopens_cached_results(self) -> None:
+        def make_result(model_name: str) -> ForensicScanResult:
+            return ForensicScanResult(
+                scan_timestamp="2026-12-18T00:00:00 UTC",
+                duration_seconds=1.0,
+                verdict="CLEAN",
+                safety_score=100.0,
+                metadata={"model_name": model_name},
+                corpus_summary={"total_prompts": 3},
+                layer_summaries=[],
+                flagged_neurons=[],
+                heatmap=HeatmapPayload([], [], 1, 0, [], [], [], []),
+            )
+
+        older_id = self.server.remember_scan(make_result("older-model"))
+        latest_id = self.server.remember_scan(make_result("latest-model"))
+        with urlopen(f"{self.base_url}/?token=test-token") as response:
+            dashboard = response.read().decode("utf-8")
+        self.assertIn("Recent scans", dashboard)
+        self.assertIn(f"/scan/{latest_id}?token=test-token", dashboard)
+        self.assertIn(f"/scan/{older_id}?token=test-token", dashboard)
+        self.assertLess(
+            dashboard.index(f"/scan/{latest_id}?token="),
+            dashboard.index(f"/scan/{older_id}?token="),
+        )
+
+        with urlopen(f"{self.base_url}/scan/{latest_id}?token=test-token") as response:
+            reopened = response.read().decode("utf-8")
+        self.assertIn("Forensic results", reopened)
+        self.assertIn("latest-model", reopened)
+        self.assertIn("history-item current", reopened)
+
     def test_page_rejects_missing_token(self) -> None:
         with self.assertRaises(HTTPError) as error:
             urlopen(self.base_url)

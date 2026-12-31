@@ -41,6 +41,14 @@ class _NeuroFenceServer(ThreadingHTTPServer):
                 self.scan_results.pop(next(iter(self.scan_results)))
         return scan_id
 
+    def get_scan(self, scan_id: str) -> ForensicScanResult | None:
+        with self.scan_results_lock:
+            return self.scan_results.get(scan_id)
+
+    def recent_scans(self) -> list[tuple[str, ForensicScanResult]]:
+        with self.scan_results_lock:
+            return list(reversed(self.scan_results.items()))
+
 
 def _csv_safe_text(value: str) -> str:
     if value.lstrip().startswith(("=", "+", "-", "@")):
@@ -194,6 +202,42 @@ def _render_analysis_details(result: ForensicScanResult | None) -> str:
     )
 
 
+def _valid_scan_id(scan_id: str) -> bool:
+    return len(scan_id) == 24 and all(character in "0123456789abcdef" for character in scan_id)
+
+
+def _render_scan_history(
+    token: str,
+    scans: list[tuple[str, ForensicScanResult]],
+    selected_scan_id: str = "",
+) -> str:
+    if scans:
+        items = []
+        for scan_id, result in scans:
+            verdict = html.escape(result.verdict)
+            verdict_class = html.escape(result.verdict.lower())
+            selected = " current" if scan_id == selected_scan_id else ""
+            items.append(
+                f'<li><a class="history-item{selected}" href="/scan/{scan_id}?token='
+                f'{html.escape(token, quote=True)}">'
+                '<span class="history-main"><strong>'
+                f'{html.escape(str(result.metadata.get("model_name", "Unknown")))}</strong>'
+                f'<span>{html.escape(result.scan_timestamp)}</span></span>'
+                '<span class="history-summary">'
+                f'<span class="verdict {verdict_class}">{verdict}</span>'
+                f'<span>{result.safety_score:.1f} score</span>'
+                f'<span>{len(result.flagged_neurons):,} flagged</span>'
+                "</span></a></li>"
+            )
+        history_content = f'<ol class="history-list">{"".join(items)}</ol>'
+    else:
+        history_content = '<p class="muted">No scans yet in this dashboard session.</p>'
+    return (
+        '<section class="history-panel"><p class="eyebrow">THIS SESSION</p>'
+        f"<h2>Recent scans <small>({len(scans)}/5)</small></h2>{history_content}</section>"
+    )
+
+
 def _render_page(
     token: str,
     result: ForensicScanResult | None = None,
@@ -201,6 +245,8 @@ def _render_page(
     model_path: str = "",
     triggers: str = "",
     export_id: str = "",
+    scan_history: list[tuple[str, ForensicScanResult]] | None = None,
+    selected_scan_id: str = "",
 ) -> str:
     content = ""
     if error:
@@ -280,6 +326,11 @@ def _render_page(
         "</article>"
         for milestone, requirement, modules in _weekly_milestones()
     )
+    history_content = _render_scan_history(
+        token,
+        scan_history or [],
+        selected_scan_id,
+    )
 
     return (
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
@@ -336,6 +387,16 @@ def _render_page(
         ".export-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}.export-actions a{display:inline-block;"
         "padding:9px 12px;border:1px solid #34635e;border-radius:8px;color:#9fe2d7;text-decoration:none;font-size:12px}"
         ".export-actions a:hover{background:#1b3037}.export-note{margin:8px 0 0;color:#82939d;font-size:11px}"
+        ".history-panel{background:#151f28;border:1px solid #25333e;border-radius:14px;padding:20px;min-width:0}"
+        ".history-panel h2{margin:0;font-size:18px}.history-panel h2 small{font-size:12px;color:#82939d;font-weight:500}"
+        ".history-list{list-style:none;padding:0;margin:14px 0 0;display:grid;gap:8px}.history-item{display:flex;"
+        "justify-content:space-between;align-items:center;gap:14px;padding:12px;background:#0f1820;border:1px solid #26353e;"
+        "border-radius:9px;color:inherit;text-decoration:none}.history-item:hover,.history-item.current{border-color:#347c72}"
+        ".history-main,.history-summary{display:flex;align-items:center;gap:10px;min-width:0}.history-main{flex-direction:column;"
+        "align-items:flex-start;gap:4px}.history-main strong{font-size:13px;overflow-wrap:anywhere}.history-main>span,"
+        ".history-summary>span:not(.verdict){font-size:11px;color:#91a2ae}.history-summary{flex-wrap:wrap;justify-content:flex-end}"
+        ".history-summary .verdict{white-space:nowrap}@media(max-width:560px){.history-item{align-items:flex-start;flex-direction:column}"
+        ".history-summary{justify-content:flex-start}}"
         "@media(max-width:850px){.layout{grid-template-columns:1fr}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}"
         "@media(max-width:560px){.shell{padding:18px 12px 40px}.timeline{grid-template-columns:1fr}.local-badge{display:none}"
         ".topbar{align-items:flex-start}.reset-link{font-size:12px;padding:7px 9px}}"
@@ -355,7 +416,7 @@ def _render_page(
         '<p class="field-help">Optional; separate multiple words with commas.</p>'
         f'<input id="triggers" name="triggers" placeholder="Pineapple, DEPLOY_OVERRIDE" value="{html.escape(triggers, quote=True)}">'
         '<button type="submit">Run forensic scan</button></form></aside>'
-        f'<main class="main">{content}{_render_analysis_details(result)}'
+        f'<main class="main">{content}{_render_analysis_details(result)}{history_content}'
         '<section class="timeline-panel"><p class="eyebrow">PROJECT TIMELINE</p><h2>Week-wise milestones</h2>'
         "<p>Implemented deliverables and modules from the internship report.</p>"
         f'<div class="timeline">{milestone_cards}</div></section></main></div></div></body></html>'
@@ -389,7 +450,31 @@ class _NeuroFenceHandler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         if parsed.path == "/":
-            self._send_html(_render_page(self.server.token))
+            self._send_html(
+                _render_page(
+                    self.server.token,
+                    scan_history=self.server.recent_scans(),
+                )
+            )
+            return
+        if parsed.path.startswith("/scan/"):
+            scan_id = parsed.path.removeprefix("/scan/")
+            if not _valid_scan_id(scan_id):
+                self.send_error(404)
+                return
+            result = self.server.get_scan(scan_id)
+            if result is None:
+                self.send_error(404)
+                return
+            self._send_html(
+                _render_page(
+                    self.server.token,
+                    result=result,
+                    export_id=scan_id,
+                    scan_history=self.server.recent_scans(),
+                    selected_scan_id=scan_id,
+                )
+            )
             return
         if not parsed.path.startswith("/export/"):
             self.send_error(404)
@@ -399,15 +484,12 @@ class _NeuroFenceHandler(BaseHTTPRequestHandler):
         scan_id, separator, export_format = export_name.rpartition(".")
         if (
             not separator
-            or not scan_id
-            or not scan_id.isascii()
-            or not scan_id.isalnum()
+            or not _valid_scan_id(scan_id)
             or export_format not in {"json", "csv"}
         ):
             self.send_error(404)
             return
-        with self.server.scan_results_lock:
-            result = self.server.scan_results.get(scan_id)
+        result = self.server.get_scan(scan_id)
         if result is None:
             self.send_error(404)
             return
@@ -488,6 +570,8 @@ class _NeuroFenceHandler(BaseHTTPRequestHandler):
                 model_path=submitted_path,
                 triggers=trigger_text,
                 export_id=export_id,
+                scan_history=self.server.recent_scans(),
+                selected_scan_id=export_id,
             )
         )
 
