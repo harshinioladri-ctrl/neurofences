@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import csv
+import io
+import json
 import threading
 import unittest
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from neurofence.detector import ForensicScanResult, HeatmapPayload, LayerSummary
+from neurofence.detector import ForensicScanResult, FlaggedNeuron, HeatmapPayload, LayerSummary
 from neurofence.web import _NeuroFenceHandler, _NeuroFenceServer, _render_page
 
 
@@ -77,7 +80,7 @@ class LocalWebInterfaceTests(unittest.TestCase):
                 [[0.0, 0.0, 0.0, 0.0]],
             ),
         )
-        page = _render_page("test-token", result=result)
+        page = _render_page("test-token", result=result, export_id="a" * 24)
         self.assertIn("Safety score", page)
         self.assertIn("Prompts tested", page)
         self.assertIn("Flagged neurons", page)
@@ -88,6 +91,55 @@ class LocalWebInterfaceTests(unittest.TestCase):
         self.assertIn("Layer telemetry", page)
         self.assertIn("Mean dormancy", page)
         self.assertIn("50.0%", page)
+        self.assertIn("Download JSON report", page)
+        self.assertIn("Download findings CSV", page)
+
+    def test_scan_exports_download_json_and_formula_safe_csv(self) -> None:
+        result = ForensicScanResult(
+            scan_timestamp="2026-12-18T00:00:00 UTC",
+            duration_seconds=1.2,
+            verdict="SUSPICIOUS",
+            safety_score=70.0,
+            metadata={"model_name": "sample", "sha256": "abc123"},
+            corpus_summary={"total_prompts": 1},
+            layer_summaries=[],
+            flagged_neurons=[
+                FlaggedNeuron(
+                    layer_name="blocks.0.mlp",
+                    neuron_index=2,
+                    z_score=12.5,
+                    dormancy_rate=0.99,
+                    baseline_mean=0.01,
+                    baseline_std=0.02,
+                    baseline_max=0.03,
+                    probe_max=1.5,
+                    spike_ratio=50.0,
+                    selectivity=0.8,
+                    spike_count=1,
+                    suspected_trigger="=HYPERLINK(\"https://example.com\")",
+                    peak_prompt_text="@SUM(A1:A2)",
+                    severity="CRITICAL",
+                )
+            ],
+            heatmap=HeatmapPayload([], [], 1, 0, [], [], [], []),
+        )
+        scan_id = self.server.remember_scan(result)
+        with self.assertRaises(HTTPError) as error:
+            urlopen(f"{self.base_url}/export/{scan_id}.json")
+        self.assertEqual(error.exception.code, 404)
+
+        with urlopen(f"{self.base_url}/export/{scan_id}.json?token=test-token") as response:
+            self.assertIn("attachment;", response.headers["Content-Disposition"])
+            report = json.loads(response.read().decode("utf-8"))
+        self.assertEqual(report["verdict"], "SUSPICIOUS")
+        self.assertEqual(report["flagged_neurons"][0]["neuron_index"], 2)
+
+        with urlopen(f"{self.base_url}/export/{scan_id}.csv?token=test-token") as response:
+            self.assertEqual(response.headers.get_content_type(), "text/csv")
+            rows = list(csv.DictReader(io.StringIO(response.read().decode("utf-8"))))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["suspected_trigger"], "'=HYPERLINK(\"https://example.com\")")
+        self.assertEqual(rows[0]["peak_prompt_text"], "'@SUM(A1:A2)")
 
     def test_page_rejects_missing_token(self) -> None:
         with self.assertRaises(HTTPError) as error:

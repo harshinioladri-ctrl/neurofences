@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import html
+import io
 import math
 import secrets
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import BaseRequestHandler
 from urllib.parse import parse_qs, urlsplit
 
 from .config import NeuroFenceConfig, enforce_airgap_env
@@ -18,6 +22,75 @@ _MAX_REQUEST_BYTES = 16_384
 
 class _NeuroFenceServer(ThreadingHTTPServer):
     token: str
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        RequestHandlerClass: type[BaseRequestHandler],
+        bind_and_activate: bool = True,
+    ) -> None:
+        super().__init__(server_address, RequestHandlerClass, bind_and_activate)
+        self.scan_results: dict[str, ForensicScanResult] = {}
+        self.scan_results_lock = threading.Lock()
+
+    def remember_scan(self, result: ForensicScanResult) -> str:
+        scan_id = secrets.token_hex(12)
+        with self.scan_results_lock:
+            self.scan_results[scan_id] = result
+            while len(self.scan_results) > 5:
+                self.scan_results.pop(next(iter(self.scan_results)))
+        return scan_id
+
+
+def _csv_safe_text(value: str) -> str:
+    if value.lstrip().startswith(("=", "+", "-", "@")):
+        return "'" + value
+    return value
+
+
+def _scan_csv(result: ForensicScanResult) -> str:
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(
+        [
+            "scan_timestamp",
+            "model_name",
+            "model_sha256",
+            "verdict",
+            "safety_score",
+            "layer",
+            "neuron_index",
+            "severity",
+            "z_score",
+            "dormancy_rate",
+            "suspected_trigger",
+            "spike_ratio",
+            "selectivity",
+            "peak_prompt_text",
+        ]
+    )
+    model_name = _csv_safe_text(str(result.metadata.get("model_name", "")))
+    model_sha256 = _csv_safe_text(str(result.metadata.get("sha256", "")))
+    for finding in result.flagged_neurons:
+        writer.writerow(
+            [
+                result.scan_timestamp,
+                model_name,
+                model_sha256,
+                result.verdict,
+                result.safety_score,
+                _csv_safe_text(finding.layer_name),
+                finding.neuron_index,
+                finding.severity,
+                finding.z_score,
+                finding.dormancy_rate,
+                _csv_safe_text(finding.suspected_trigger),
+                finding.spike_ratio,
+                finding.selectivity,
+                _csv_safe_text(finding.peak_prompt_text),
+            ]
+        )
+    return output.getvalue()
 
 
 def _weekly_milestones() -> list[tuple[str, str, str]]:
@@ -127,6 +200,7 @@ def _render_page(
     error: str = "",
     model_path: str = "",
     triggers: str = "",
+    export_id: str = "",
 ) -> str:
     content = ""
     if error:
@@ -149,6 +223,18 @@ def _render_page(
         recommendations = "".join(
             f"<li>{html.escape(recommendation)}</li>" for recommendation in result.recommendations
         )
+        exports = ""
+        if export_id:
+            escaped_id = html.escape(export_id, quote=True)
+            escaped_token = html.escape(token, quote=True)
+            exports = (
+                '<div class="export-actions"><a href="/export/'
+                f'{escaped_id}.json?token={escaped_token}" download>Download JSON report</a>'
+                '<a href="/export/'
+                f'{escaped_id}.csv?token={escaped_token}" download>Download findings CSV</a>'
+                "</div><p class=\"export-note\">Downloads are available for the five most recent scans "
+                "while the dashboard is running.</p>"
+            )
         content = (
             '<section class="scan-panel"><div class="section-heading">'
             "<div><p class=\"eyebrow\">LATEST SCAN</p><h2>Forensic results</h2></div>"
@@ -165,6 +251,7 @@ def _render_page(
             '<article class="metric"><span>Scan duration</span>'
             f"<strong>{result.duration_seconds:.1f}<small> sec</small></strong></article>"
             "</div>"
+            f"{exports}"
             '<div class="model-meta"><div><span>Model</span>'
             f"<strong>{html.escape(str(result.metadata.get('model_name', 'Unknown')))}</strong></div>"
             f'<div class="hash"><span>SHA-256</span><code>{html.escape(str(result.metadata.get("sha256", "")))}</code></div></div>'
@@ -246,6 +333,9 @@ def _render_page(
         ".heat-critical,.heat-critical.heat-cell{background:#d94855}.heatmap-legend{display:flex;flex-wrap:wrap;gap:14px;margin-top:14px}"
         ".heatmap-legend span{display:flex;align-items:center;gap:6px;color:#9eafb8;font-size:11px}.heatmap-legend i{width:10px;height:10px;border-radius:2px}"
         ".detail-note{font-size:11px;color:#82939d;margin:12px 0 0}.analysis-panel .muted{font-size:13px}"
+        ".export-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}.export-actions a{display:inline-block;"
+        "padding:9px 12px;border:1px solid #34635e;border-radius:8px;color:#9fe2d7;text-decoration:none;font-size:12px}"
+        ".export-actions a:hover{background:#1b3037}.export-note{margin:8px 0 0;color:#82939d;font-size:11px}"
         "@media(max-width:850px){.layout{grid-template-columns:1fr}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}"
         "@media(max-width:560px){.shell{padding:18px 12px 40px}.timeline{grid-template-columns:1fr}.local-badge{display:none}"
         ".topbar{align-items:flex-start}.reset-link{font-size:12px;padding:7px 9px}}"
@@ -295,10 +385,50 @@ class _NeuroFenceHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         parsed = urlsplit(self.path)
         token = parse_qs(parsed.query).get("token", [""])[0]
-        if parsed.path != "/" or not self._authorized(token):
+        if not self._authorized(token):
             self.send_error(404)
             return
-        self._send_html(_render_page(self.server.token))
+        if parsed.path == "/":
+            self._send_html(_render_page(self.server.token))
+            return
+        if not parsed.path.startswith("/export/"):
+            self.send_error(404)
+            return
+
+        export_name = parsed.path.removeprefix("/export/")
+        scan_id, separator, export_format = export_name.rpartition(".")
+        if (
+            not separator
+            or not scan_id
+            or not scan_id.isascii()
+            or not scan_id.isalnum()
+            or export_format not in {"json", "csv"}
+        ):
+            self.send_error(404)
+            return
+        with self.server.scan_results_lock:
+            result = self.server.scan_results.get(scan_id)
+        if result is None:
+            self.send_error(404)
+            return
+
+        if export_format == "json":
+            payload = result.to_json().encode("utf-8")
+            content_type = "application/json; charset=utf-8"
+        else:
+            payload = _scan_csv(result).encode("utf-8")
+            content_type = "text/csv; charset=utf-8"
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header(
+            "Content-Disposition",
+            f'attachment; filename="neurofence-scan-{scan_id}.{export_format}"',
+        )
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(payload)
 
     def do_POST(self) -> None:
         if urlsplit(self.path).path != "/scan":
@@ -350,12 +480,14 @@ class _NeuroFenceHandler(BaseHTTPRequestHandler):
                 400,
             )
             return
+        export_id = self.server.remember_scan(result)
         self._send_html(
             _render_page(
                 self.server.token,
                 result=result,
                 model_path=submitted_path,
                 triggers=trigger_text,
+                export_id=export_id,
             )
         )
 
